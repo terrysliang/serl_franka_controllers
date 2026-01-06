@@ -6,6 +6,7 @@ Refered to Source file:
 #include <serl_franka_controllers/joint_position_controller.h>
 
 #include <cmath>
+#include <algorithm>
 
 #include <controller_interface/controller_base.h>
 #include <hardware_interface/hardware_interface.h>
@@ -14,6 +15,8 @@ Refered to Source file:
 #include <ros/ros.h>
 
 namespace serl_franka_controllers {
+
+static double g_motion_duration_s = 10.0;  // seconds
 
 bool JointPositionController::init(hardware_interface::RobotHW* robot_hardware,
                                           ros::NodeHandle& node_handle) {
@@ -52,6 +55,16 @@ bool JointPositionController::init(hardware_interface::RobotHW* robot_hardware,
     reset_pose_[i] = target_positions[i];
   }
 
+
+// Optional: motion duration (seconds) for the reset/moveJ interpolation.
+// This is read once at controller init (safe for realtime update()).
+node_handle.param("motion_duration", g_motion_duration_s, 10.0);
+if (g_motion_duration_s < 0.1) {
+  ROS_WARN_STREAM("JointPositionController: motion_duration too small (" << g_motion_duration_s
+                  << "), clamping to 0.1s");
+  g_motion_duration_s = 0.1;
+}
+
   return true;
 }
 
@@ -66,13 +79,15 @@ void JointPositionController::update(const ros::Time& /*time*/,
                                             const ros::Duration& period) {
   elapsed_time_ += period;
 
+  const double T = std::max(0.1, g_motion_duration_s);
+  const double t = elapsed_time_.toSec();
+
+  const double alpha = std::min(1.0, std::max(0.0, t / T));
+
   for (size_t i = 0; i < 7; ++i) {
-    if (elapsed_time_.toSec() > 10){
-      position_joint_handles_[i].setCommand(reset_pose_[i]); // - delta_angle);
-    }
-    else {
-      position_joint_handles_[i].setCommand( ((elapsed_time_.toSec()) / 10.0) * reset_pose_[i] + ((10 - elapsed_time_.toSec()) / 10.0) * initial_pose_[i]);
-    }
+    // Linear interpolation: q_cmd = (1-alpha)*q0 + alpha*q1
+    const double q_cmd = (1.0 - alpha) * initial_pose_[i] + alpha * reset_pose_[i];
+    position_joint_handles_[i].setCommand(q_cmd);
   }
 }
 
